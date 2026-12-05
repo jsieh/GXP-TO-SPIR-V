@@ -1,0 +1,88 @@
+name: GXP ke SPV
+
+# Taruh file .gxp di folder gxp/ lalu jalankan dari tab Actions.
+# Memakai recompiler bawaan Vita3K (opsi: Vita3K -s file.gxp).
+on:
+  workflow_dispatch:
+  push:
+    paths: ['gxp/**']
+
+permissions:
+  contents: read
+
+jobs:
+  convert:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    steps:
+      - name: Ambil file GXP
+        uses: actions/checkout@v7
+        with:
+          path: input
+
+      - name: Cek ada file GXP
+        run: |
+          ls input/gxp/*.gxp || { echo "::error::Tidak ada file .gxp di folder gxp/"; exit 1; }
+
+      - name: Ambil kode Vita3K
+        uses: actions/checkout@v7
+        with:
+          repository: Vita3K/Vita3K
+          path: vita3k-src
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Aktifkan penulisan file SPV
+        working-directory: vita3k-src
+        run: |
+          f=vita3k/shader/src/spirv_recompiler.cpp
+          sed -i 's/DUMP_SPIRV_BINARIES = false;/DUMP_SPIRV_BINARIES = true;/' "$f"
+          grep -q 'DUMP_SPIRV_BINARIES = true;' "$f" || { echo "::error::Kode Vita3K sudah berubah"; exit 1; }
+
+      - name: Pasang Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.11.0'
+          modules: qtmultimedia
+          cache: true
+          install-deps: 'true'
+
+      - name: Pasang dependensi
+        working-directory: vita3k-src
+        run: bash ./.ci/setup-linux.sh x86_64 with-appimage
+
+      - name: Build Vita3K
+        working-directory: vita3k-src
+        run: bash ./.ci/build-desktop.sh --preset ci-linux-clang-appimage --config Release
+
+      - name: Konversi
+        run: |
+          BIN=$(find "$PWD/vita3k-src/build" -type f -name Vita3K -executable | head -n1)
+          [ -n "$BIN" ] || { echo "::error::Binary Vita3K tidak ketemu"; exit 1; }
+          mkdir out
+          cp input/gxp/*.gxp out/
+          cd out
+          gagal=0
+          for f in *.gxp; do
+            before=$(find . -name '*.spv' | wc -l)
+            "$BIN" -s "$f" > "${f%.gxp}.log" 2>&1 || true
+            after=$(find . -name '*.spv' | wc -l)
+            if [ "$after" -gt "$before" ]; then
+              echo "OK    $f"
+            else
+              echo "GAGAL $f"
+              tail -n 30 "${f%.gxp}.log"
+              gagal=1
+            fi
+          done
+          exit $gagal
+
+      - name: Upload hasil
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasil-spv
+          path: |
+            out/*.spv
+            out/*.log
+            
